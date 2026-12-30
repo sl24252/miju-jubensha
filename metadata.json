@@ -1,0 +1,6 @@
+{
+  "name": "谜局 · 多人在线剧本杀",
+  "description": "支持语音连麦、自动/手动分配角色、线索搜证、投票复盘与可视化场景设计的沉浸式多人在线剧本杀平台。",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

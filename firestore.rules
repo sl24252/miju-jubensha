@@ -1,0 +1,177 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core identity and validation primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'janetkang1227@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    // Entity validation blueprints
+    function isValidUserPrivateProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'displayName', 'email', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidDetectiveNote(data, userId) {
+      return data.keys().hasAll(['ownerId', 'roomCode', 'content', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'roomCode', 'scriptTitle', 'content', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.roomCode is string && data.roomCode.size() >= 1 && data.roomCode.size() <= 16
+        && data.roomCode.matches('^[A-Z0-9_\\-]+$')
+        && (!('scriptTitle' in data) || (data.scriptTitle is string && data.scriptTitle.size() <= 100))
+        && data.content is string && data.content.size() <= 8000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidMatchHistory(data, userId) {
+      return data.keys().hasAll(['ownerId', 'roomCode', 'scriptId', 'scriptTitle', 'won', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'roomCode', 'scriptId', 'scriptTitle', 'roleName', 'won', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.roomCode is string && data.roomCode.size() >= 1 && data.roomCode.size() <= 16
+        && data.roomCode.matches('^[A-Z0-9_\\-]+$')
+        && data.scriptId is string && data.scriptId.size() >= 1 && data.scriptId.size() <= 80
+        && data.scriptId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.scriptTitle is string && data.scriptTitle.size() >= 1 && data.scriptTitle.size() <= 100
+        && (!('roleName' in data) || (data.roleName is string && data.roleName.size() <= 60))
+        && data.won is bool
+        && data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidDriveExportRecord(data) {
+      return data.keys().hasAll(['ownerId', 'driveFileId', 'driveFileName', 'kind', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'driveFileId', 'driveFileName', 'kind', 'createdAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.driveFileId is string && data.driveFileId.size() >= 1 && data.driveFileId.size() <= 128
+        && data.driveFileId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.driveFileName is string && data.driveFileName.size() >= 1 && data.driveFileName.size() <= 180
+        && data.kind in ['note', 'script', 'review']
+        && data.createdAt is timestamp;
+    }
+
+    // Trusted admin markers: never writable from client SDK
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    // PII-isolated private profile
+    match /users/{userId}/private/{profileId} {
+      allow get: if isValidId(userId) && isValidId(profileId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isValidId(profileId)
+        && profileId == 'profile'
+        && isOwner(userId)
+        && isValidUserPrivateProfile(incoming(), userId);
+      allow update: if isValidId(userId)
+        && isValidId(profileId)
+        && profileId == 'profile'
+        && isOwner(userId)
+        && isValidUserPrivateProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']);
+      allow delete: if isValidId(userId) && isValidId(profileId) && (isOwner(userId) || isAdmin());
+    }
+
+    // Owner-scoped detective notes
+    match /users/{userId}/notes/{noteId} {
+      allow get: if isValidId(userId) && isValidId(noteId) && (isOwner(userId) || isAdmin());
+      allow list: if isValidId(userId) && (
+        (isOwner(userId) && resource.data.ownerId == request.auth.uid) || isAdmin()
+      );
+      allow create: if isValidId(userId)
+        && isValidId(noteId)
+        && isOwner(userId)
+        && isValidDetectiveNote(incoming(), userId)
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidId(noteId)
+        && isOwner(userId)
+        && isValidDetectiveNote(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['scriptTitle', 'content', 'updatedAt']);
+      allow delete: if isValidId(userId) && isValidId(noteId) && (isOwner(userId) || isAdmin());
+    }
+
+    // Owner-scoped match review history (immutable records once created)
+    match /users/{userId}/history/{historyId} {
+      allow get: if isValidId(userId) && isValidId(historyId) && (isOwner(userId) || isAdmin());
+      allow list: if isValidId(userId) && (
+        (isOwner(userId) && resource.data.ownerId == request.auth.uid) || isAdmin()
+      );
+      allow create: if isValidId(userId)
+        && isValidId(historyId)
+        && isOwner(userId)
+        && isValidMatchHistory(incoming(), userId);
+      allow update: if false;
+      allow delete: if isValidId(userId) && isValidId(historyId) && (isOwner(userId) || isAdmin());
+    }
+
+    // Owner-scoped Google Drive export metadata index
+    match /driveExports/{exportId} {
+      allow get: if isValidId(exportId) && isVerifiedUser() && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+      allow list: if isVerifiedUser() && (
+        resource.data.ownerId == request.auth.uid || isAdmin()
+      );
+      allow create: if isValidId(exportId)
+        && isVerifiedUser()
+        && isValidDriveExportRecord(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(exportId)
+        && isVerifiedUser()
+        && isValidDriveExportRecord(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['driveFileName', 'kind']);
+      allow delete: if isValidId(exportId) && isVerifiedUser() && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+    }
+  }
+}
